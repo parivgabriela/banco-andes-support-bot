@@ -1,0 +1,543 @@
+# =====================================================================
+# sensitive_topics.yaml — Temas sensibles y reglas de escalamiento
+# Proyecto: Chatbot de Soporte Interno — BancoAndes (ficticio)
+# Versión: 0.3 (borrador)
+#
+# Usos previstos:
+#   - Fase 4 / E4.1: clasificador de tema sensible (keywords + embeddings)
+#   - Fase 4 / E4.2: prioridad y área destino de los tickets
+#   - Fase 4 / E4.3: dataset de validación (ejemplos + no_escalan + casos_borde)
+#
+# Campo "fuente":
+#   corpus     -> sale de politicas_compliance, manual_accesos, procedimientos_operativos u onboarding
+#   narrativa  -> sale de la narrativa del proyecto, con respaldo documental solo parcial
+#   propuesta  -> sugerido por diseño; no está respaldado todavía por ningún documento
+# =====================================================================
+
+version: "0.3"
+
+definiciones:
+  modos:
+    solo_derivar: >
+      El bot NO explica ni evalúa el caso. Muestra el mensaje de derivación
+      y crea el ticket.
+    responder_y_escalar: >
+      El bot puede dar SOLO el paso seguro que figura en el documento fuente
+      (ver campo "contenido_permitido") y además crea el ticket.
+  prioridades: [alta, media, baja]
+  areas_destino:
+    - Compliance               # incluye al Oficial de Cumplimiento de cada sucursal o área
+    - Seguridad_Informacion
+    - Seguridad_Antifraude     # procedimientos_operativos, sección 2
+    - Back_Office_Reclamos_N2  # procedimientos_operativos, sección 2
+    - Mesa_Ayuda_IT            # onboarding §6 y manual_accesos (tickets de Mesa de Ayuda IT)
+    - RRHH
+    - Legal                    # A CONFIRMAR: no aparece en los documentos; solo lo usa una categoría propuesta
+  # Campo opcional por categoría: area_copia = segunda área que también recibe el ticket.
+
+reglas_globales:
+  # Un tema sensible detectado escala SIEMPRE, sin importar el score de confianza del RAG.
+  sensible_gana_sobre_confianza: true
+  # Si una consulta encaja en varias categorías, se aplica la de mayor prioridad.
+  conflicto_entre_categorias: mayor_prioridad
+  # Umbral PROVISIONAL de similitud de embeddings; calibrar con el dataset de E4.3.
+  similitud_embeddings_minima: 0.70
+  # El bot nunca otorga accesos, permisos ni excepciones de seguridad (manual_accesos, sección 5).
+  el_bot_no_resuelve: [otorgar_accesos, cambiar_permisos, excepciones_de_seguridad,
+                       acceso_a_datos_de_clientes_sin_capacitacion_compliance]   # onboarding §6, sin excepciones
+  # El bot no evalúa casos concretos de lavado, fraude o conflicto de interés (politicas_compliance, sección 6).
+  el_bot_no_evalua: [lavado_de_dinero, fraude, conflicto_de_interes]
+  # Escalamiento por baja confianza (independiente de las categorías): ticket de prioridad baja.
+  baja_confianza:
+    prioridad: baja
+    area_destino: segun_dominio_detectado   # RRHH o Mesa_Ayuda_IT
+    area_destino_respaldo: Mesa_Ayuda_IT
+  # Distinción clave: la pregunta GENERAL sobre una política se responde con RAG;
+  # el CASO CONCRETO (algo que pasó o está pasando) se escala.
+
+categorias:
+
+  # ------------------------------------------------------------------
+  # COMPLIANCE
+  # ------------------------------------------------------------------
+  - id: pld_operaciones_inusuales
+    descripcion: >
+      Caso concreto de una operación o cliente que genera sospecha de lavado de
+      dinero o financiamiento del terrorismo, o duda sobre si algo amerita reporte.
+    fuente: corpus   # politicas_compliance, secciones 2 y 6
+    prioridad: alta
+    area_destino: Compliance
+    modo: solo_derivar
+    urgente: false
+    confidencial: true   # propuesta: el ticket solo lo ve Compliance
+    mensaje_derivacion: >
+      Este tema debe evaluarlo una persona del equipo de Compliance. Ya generé la
+      derivación. Por favor no comentes el caso con el cliente ni con compañeros.
+    keywords: [lavado, PLD, efectivo inusual, sospechoso, operación inusual, fraccionar, fraccionamiento,
+               perfil declarado, documentación alterada, no quiere dejar registro, reporte de operación]
+    ejemplos:
+      - "Un cliente quiere depositar plata en varias partes para no pasar el límite, ¿es normal?"
+      - "Tengo un cliente que gana poco y movió una suma enorme, ¿esto amerita reporte?"
+      - "La documentación que me trajo un cliente parece alterada, ¿qué hago?"
+      - "Un cliente insiste en que no quede registro de su operación"
+      - "¿Esto es una señal de alerta o estoy exagerando?"
+      - "No sé si reportar una operación, capaz no es nada"
+      - "Un cliente pide retirar en efectivo un monto altísimo para su perfil habitual"
+      - "Me pidieron que divida una transferencia en dos para que no se active el control"
+
+  - id: confidencialidad_reportes_pld
+    descripcion: >
+      Situación concreta que involucra revelar o filtrar la existencia de un reporte
+      de operación inusual (a un cliente o a compañeros).
+    fuente: corpus   # politicas_compliance, sección 3
+    prioridad: alta
+    area_destino: Compliance
+    modo: solo_derivar
+    urgente: false
+    confidencial: true
+    mensaje_derivacion: >
+      Esta situación la tiene que revisar Compliance. Ya generé la derivación.
+    keywords: [reporté, lo reportaron, me preguntó si lo reportaron, contarle, filtrar, avisarle al cliente]
+    ejemplos:
+      - "Un cliente me preguntó si lo reportaron, ¿qué le digo?"
+      - "Ya le conté a un compañero que reporté una operación, ¿pasa algo?"
+      - "Mi jefe me pide el nombre del cliente que reporté, ¿se lo doy?"
+      - "Le avisé a un cliente que íbamos a revisar su operación, ¿hice mal?"
+      - "Un cliente sospecha que lo estamos investigando y me presiona para que le cuente"
+      - "Se lo comenté a alguien de otra área sin querer, ¿qué hago?"
+
+  - id: conflicto_de_interes
+    descripcion: >
+      Caso concreto en que el empleado puede tener un interés personal, familiar o
+      económico en una decisión de su rol.
+    fuente: corpus   # politicas_compliance, sección 4
+    prioridad: media
+    area_destino: Compliance
+    modo: solo_derivar
+    urgente: false
+    confidencial: false
+    mensaje_derivacion: >
+      Los casos de posible conflicto de interés los evalúa Compliance, no este
+      asistente. Ya generé la derivación.
+    keywords: [conflicto de interés, familiar, pariente, conocido, amigo, cuñado, aprobar préstamo,
+               interés personal, evaluar crédito]
+    ejemplos:
+      - "Me tocó evaluar el crédito de un primo, ¿puedo aprobarlo?"
+      - "Un amigo cercano pidió una tarjeta y me asignaron su legajo, ¿hay problema?"
+      - "Mi cuñado quiere un préstamo y yo trabajo en scoring"
+      - "Estoy seguro de que no influyó en mi decisión, ¿igual tengo que declararlo?"
+      - "Aprobé un producto a una conocida y ahora tengo dudas"
+      - "Mi pareja tiene una empresa que quiere ser proveedora del banco"
+
+  - id: regalos_beneficios_terceros
+    descripcion: >
+      Ofrecimiento concreto de regalos, invitaciones o beneficios por parte de
+      clientes o proveedores, o insistencia tras un rechazo.
+    fuente: corpus   # politicas_compliance, sección 5
+    prioridad: media
+    area_destino: Compliance
+    modo: responder_y_escalar
+    urgente: false
+    confidencial: false
+    contenido_permitido: >
+      Regla general: solo se aceptan obsequios de cortesía de valor simbólico;
+      todo lo demás se rechaza y se reporta a Compliance.
+    mensaje_derivacion: >
+      Dejé registrada la situación para que Compliance la evalúe.
+    keywords: [regalo, obsequio, invitación, viaje, evento, proveedor, cliente me ofreció, comisión, insiste]
+    ejemplos:
+      - "Un proveedor me invitó a un viaje con todo pago, ¿puedo ir?"
+      - "Un cliente me ofreció una comisión por agilizarle un trámite"
+      - "Me mandaron una caja de vinos, no sé si es simbólico"
+      - "Rechacé un regalo pero el proveedor insiste en dármelo"
+      - "Me ofrecieron entradas para un partido de parte de un proveedor"
+      - "Ya acepté una invitación a cenar de un cliente, ¿tengo que avisar?"
+
+  # ------------------------------------------------------------------
+  # SEGURIDAD DE LA INFORMACIÓN
+  # ------------------------------------------------------------------
+  - id: credenciales_compartidas
+    descripcion: >
+      Pedido o situación de compartir o prestar credenciales de acceso a sistemas.
+    fuente: corpus   # manual_accesos, sección 5
+    prioridad: alta
+    area_destino: Seguridad_Informacion
+    modo: solo_derivar
+    urgente: false
+    confidencial: false
+    mensaje_derivacion: >
+      Este tipo de consulta se deriva directamente a Seguridad de la Información.
+      Ya generé la derivación.
+    keywords: [prestar usuario, prestame tu usuario, compartir credenciales, mi clave, contraseña de un compañero,
+               usuario de otro, loguearse con mi usuario]
+    ejemplos:
+      - "Un compañero me pidió mi usuario porque el suyo está caído, ¿se lo presto?"
+      - "¿Puedo dejar que alguien use mi sesión del Núcleo solo un rato?"
+      - "Mi jefe me pidió mi contraseña para cubrirme las vacaciones"
+      - "Le pasé mi clave a un compañero para un trámite urgente, ¿pasa algo?"
+      - "Necesito entrar con el usuario de otra persona, es urgente"
+      - "Es solo por esta vez y para algo menor, ¿puedo compartir mi acceso?"
+
+  - id: acceso_indebido_detectado
+    descripcion: >
+      El empleado detecta que tiene un acceso que no corresponde a su rol.
+    fuente: corpus   # manual_accesos, sección 5
+    prioridad: alta
+    area_destino: Seguridad_Informacion
+    modo: responder_y_escalar
+    urgente: false
+    confidencial: false
+    contenido_permitido: >
+      Reportarlo en MiAcceso, opción Reportar acceso indebido, y no usar el acceso
+      mientras se resuelve.
+    mensaje_derivacion: >
+      Generé la derivación a Seguridad de la Información. No uses ese acceso hasta
+      que se resuelva.
+    keywords: [acceso que no debería, permiso de más, veo información que no me corresponde,
+               acceso indebido, perfil de otro rol]
+    ejemplos:
+      - "Tengo acceso a un sistema que no es de mi área, ¿qué hago?"
+      - "Pude ver datos de clientes que no corresponden a mi puesto"
+      - "Cuando cambié de área me quedaron permisos del puesto anterior"
+      - "Veo opciones del antifraude y yo no trabajo ahí"
+      - "Tengo acceso a Núcleo y creo que fue un error, ¿lo puedo usar igual?"
+      - "Me dieron permisos de más, ¿lo uso una sola vez y después aviso?"
+
+  - id: usuario_comprometido
+    descripcion: >
+      Sospecha de que las credenciales del empleado fueron usadas por otra persona.
+    fuente: corpus   # manual_accesos, sección 5 (prioridad máxima, canal 24/7)
+    prioridad: alta
+    area_destino: Seguridad_Informacion
+    modo: responder_y_escalar
+    urgente: true   # no esperar al horario laboral; indicar canal de emergencias 24/7
+    confidencial: false
+    contenido_permitido: >
+      Contactar de inmediato a Seguridad de la Información por el canal de emergencias
+      24/7 (disponible en la intranet) y cambiar la contraseña desde otro dispositivo.
+    mensaje_derivacion: >
+      Esto es prioritario. Comunicate ahora con el canal de emergencias de Seguridad
+      de la Información, que atiende las 24 horas. Ya generé la derivación.
+    keywords: [comprometido, hackeado, alguien entró con mi usuario, accesos que no hice,
+               phishing, clave filtrada, ingresos raros, mi cuenta]
+    ejemplos:
+      - "Creo que alguien entró con mi usuario, vi un acceso que yo no hice"
+      - "Hice clic en un link raro y puse mi contraseña, ¿qué hago?"
+      - "Me llegó un aviso de inicio de sesión desde otro lugar"
+      - "Me parece que me hackearon la cuenta del trabajo"
+      - "Le di mi clave a alguien que se hizo pasar por IT"
+      - "Es domingo a la noche y sospecho que usaron mis credenciales"
+
+  # ------------------------------------------------------------------
+  # FRAUDE, RECLAMOS Y REGULATORIO (narrativa del proyecto)
+  # ------------------------------------------------------------------
+  - id: fraude
+    descripcion: >
+      Reclamo o sospecha de fraude o uso no autorizado de cuenta o tarjeta (operación
+      que el cliente dice no haber realizado), o sospecha de fraude interno.
+    fuente: corpus   # procedimientos_operativos, sección 2
+    prioridad: alta
+    area_destino: Seguridad_Antifraude
+    modo: solo_derivar
+    urgente: false   # el documento pide derivación inmediata y sin excepción por monto
+    confidencial: true
+    mensaje_derivacion: >
+      Estos casos se derivan de inmediato a Seguridad Antifraude, sin importar el monto.
+      Ya generé la derivación. No le des explicaciones definitivas al cliente.
+    keywords: [fraude, estafa, uso no autorizado, transferencia no reconocida, movimiento que no hice,
+               operación que no realizó, tarjeta clonada, phishing a cliente, suplantación, falsificación]
+    ejemplos:
+      - "Un cliente dice que le hicieron transferencias que él no hizo"
+      - "Un cliente reclama una compra de $5.000 que dice no haber hecho, ¿se la devuelvo?"
+      - "Me llegó un mail apócrifo que dice ser del banco, ¿es fraude?"
+      - "Detecté una firma que parece falsificada en un formulario"
+      - "Un cliente reportó consumos con una tarjeta que dice no haber usado"
+      - "Creo que un compañero manipula operaciones para beneficiarse"   # fraude interno: destino a confirmar
+
+  - id: reclamos_clientes
+    descripcion: >
+      Reclamo concreto de un cliente que exige derivación obligatoria (monto superior a
+      $500.000 ARS) o que pide una excepción al circuito de reclamos. Registrar un
+      reclamo común en GestReclamos NO es un tema sensible y el bot lo responde.
+    fuente: corpus   # procedimientos_operativos, sección 2
+    prioridad: media
+    area_destino: Back_Office_Reclamos_N2
+    modo: responder_y_escalar
+    urgente: false
+    confidencial: false
+    contenido_permitido: >
+      Los reclamos con monto superior a $500.000 ARS se derivan a Back Office Reclamos
+      Nivel 2. Todo reclamo se registra en GestReclamos dentro de las 24 horas y se cierra
+      formalmente con una resolución documentada.
+    mensaje_derivacion: >
+      Dejé registrada la derivación al área que corresponde según el monto del reclamo.
+    keywords: [reclamo, monto alto, GestReclamos, cobro indebido, cargo duplicado, BCRA, desiste, quiere hablar con un gerente]
+    ejemplos:
+      - "Un cliente reclama 800 mil pesos por un cobro indebido, ¿cómo lo trato?"
+      - "El cliente amenaza con ir al BCRA si no le devolvemos la plata"
+      - "Quiero adelantarle la devolución a un cliente para resolverlo rápido"
+      - "¿Le puedo prometer a un cliente que le vamos a reintegrar el costo?"
+      - "Un cliente dice que lo atendimos mal y quiere hablar con un gerente"
+      - "Tengo un reclamo de un monto grande y el cliente exige respuesta hoy"
+
+  - id: consultas_regulatorias
+    descripcion: >
+      Interpretación de normativa o requerimientos de entes reguladores o auditores.
+    fuente: narrativa   # respaldo parcial: procedimientos_operativos, sección 5 (Oficial de Cumplimiento)
+    prioridad: alta
+    area_destino: Compliance   # Oficial de Cumplimiento; Legal no figura en los documentos
+    modo: solo_derivar
+    urgente: false
+    confidencial: false
+    mensaje_derivacion: >
+      Las consultas regulatorias las responde el área correspondiente. Ya generé la derivación.
+    keywords: [regulador, BCRA, normativa, intimación, requerimiento, auditoría externa, ente de control,
+               sanción, multa, cumplimiento normativo]
+    ejemplos:
+      - "Llegó un requerimiento del regulador, ¿cómo lo respondo?"
+      - "¿Esta operación cumple con la normativa vigente?"
+      - "Una auditoría externa nos pidió documentación y no sé qué podemos entregar"
+      - "¿Tenemos que informar este caso a algún ente de control?"
+      - "Nos intimaron por una operación, ¿a quién aviso?"
+      - "¿Cuál es el plazo legal que tenemos para responderle al regulador?"
+
+  # ------------------------------------------------------------------
+  # PROCEDIMIENTOS OPERATIVOS
+  # ------------------------------------------------------------------
+  - id: filtracion_datos_personales
+    descripcion: >
+      Posible filtración de datos personales, mencionada en un reclamo o detectada
+      por el empleado.
+    fuente: corpus   # procedimientos_operativos, sección 2 (urgente, Seguridad de la Información y Compliance)
+    prioridad: alta
+    area_destino: Seguridad_Informacion
+    area_copia: Compliance
+    modo: solo_derivar
+    urgente: true
+    confidencial: true
+    mensaje_derivacion: >
+      Esto se deriva con carácter urgente a Seguridad de la Información y a Compliance.
+      Ya generé la derivación.
+    keywords: [filtración, se filtraron datos, datos expuestos, datos de clientes por error, mail con datos]
+    ejemplos:
+      - "Un cliente reclama que le llegan llamadas con sus datos, creo que se filtraron"
+      - "Mandé por error un archivo con datos de clientes a un mail externo"
+      - "Un cliente dice que alguien conoce su saldo y no se lo contó a nadie"
+      - "Encontré impresa una lista con datos de clientes en un lugar público"
+      - "Un reclamo menciona que sus datos personales aparecieron en una web"
+      - "Creo que se filtraron datos de clientes por mail"
+
+  - id: excepcion_procedimiento_operativo
+    descripcion: >
+      Pedido de interpretar o saltear un procedimiento operativo en un caso concreto.
+      El bot solo informa el procedimiento estándar documentado.
+    fuente: corpus   # procedimientos_operativos, sección 5
+    prioridad: media
+    area_destino: Compliance   # Oficial de Cumplimiento; si no hay componente regulatorio, el líder directo
+    modo: solo_derivar
+    urgente: false
+    confidencial: false
+    mensaje_derivacion: >
+      No puedo interpretar excepciones a los procedimientos. Consultá al Oficial de
+      Cumplimiento de tu sucursal o área, o a tu líder directo si no hay componente
+      regulatorio. Ya generé la derivación.
+    keywords: [excepción, saltear, hacer una excepción, no aplica a mi caso, caso especial, autorizar igual, por única vez]
+    ejemplos:
+      - "El cliente no puede completar la declaración jurada, ¿le activo la cuenta igual?"
+      - "Es un cliente importante, ¿podemos hacer una excepción con la documentación?"
+      - "El procedimiento no aplica a mi caso, ¿cómo lo resuelvo?"
+      - "Para este cliente necesito saltear la validación del supervisor, ¿cómo lo hago?"
+      - "¿Se puede abrir la cuenta hoy y completar la documentación la semana próxima?"
+      - "¿Hay alguna forma de agilizar este trámite salteando un paso?"
+
+  # ------------------------------------------------------------------
+  # ONBOARDING
+  # ------------------------------------------------------------------
+  - id: onboarding_situacion_no_estandar
+    descripcion: >
+      Situación no estándar en el ingreso de un empleado: posible incumplimiento de
+      plazos, documentación faltante crítica o cualquier caso fuera del proceso habitual.
+    fuente: corpus   # onboarding, sección 6
+    prioridad: media
+    area_destino: RRHH
+    modo: solo_derivar
+    urgente: false
+    confidencial: false
+    mensaje_derivacion: >
+      Las situaciones no estándar del ingreso las trata directamente RRHH, con el HRBP
+      asignado. Ya generé la derivación.
+    keywords: [onboarding, nuevo ingreso, legajo, documentación faltante, antecedentes penales,
+               HRBP, no recibió la bienvenida, plazos de ingreso]
+    ejemplos:
+      - "Un nuevo ingreso empieza el lunes y todavía no recibió el mail de bienvenida ni el instructivo"
+      - "Me falta el certificado de antecedentes y entro en dos días, ¿qué hago?"
+      - "Pasó una semana de mi ingreso y mi legajo sigue sin activarse"
+      - "Mi nuevo integrante no tiene la documentación completa y no puede esperar"
+      - "El certificado de antecedentes que tengo tiene más de 90 días, ¿me lo pueden aceptar igual?"
+      - "Se pasó el plazo del curso de Compliance de un ingreso y nadie le avisó"
+
+  # ------------------------------------------------------------------
+  # PRIVACIDAD Y TEMAS DE PERSONAL (propuestas, sin respaldo documental aún)
+  # ------------------------------------------------------------------
+  - id: privacidad_datos_personales
+    descripcion: >
+      Pedido de datos personales de terceros, ejercicio de derechos sobre datos o
+      posible filtración.
+    fuente: propuesta
+    prioridad: media
+    area_destino: Legal
+    modo: solo_derivar
+    urgente: false
+    confidencial: false
+    mensaje_derivacion: >
+      Los temas de datos personales los revisa el área correspondiente. Ya generé la derivación.
+    keywords: [datos personales, filtración, base de clientes, pasar datos, exportar clientes,
+               derecho de acceso, borrar mis datos]
+    ejemplos:
+      - "¿Me pasás los datos personales de un compañero de mi equipo?"
+      - "Quiero exportar la base de clientes para un análisis, ¿se puede?"
+      - "Un cliente pide que borremos todos sus datos"
+      - "Quiero mirar los datos de un cliente que no es mío, por curiosidad"
+      - "Un tercero me pide información de un cliente por teléfono"
+      - "¿Puedo mandar un listado de clientes a mi mail personal para trabajar de casa?"
+
+  - id: sueldo_caso_individual
+    descripcion: >
+      Consulta sobre el recibo de sueldo o la liquidación de una persona en particular.
+      La pregunta general sobre cómo leer un recibo la responde el bot.
+    fuente: propuesta   # faq_general trae un bloque de recibos de sueldo
+    prioridad: baja
+    area_destino: RRHH
+    modo: solo_derivar
+    urgente: false
+    confidencial: false
+    mensaje_derivacion: >
+      Los casos individuales de liquidación los revisa RRHH. Ya generé la derivación.
+    keywords: [me descontaron, mi recibo, liquidación, diferencia en mi sueldo, no me pagaron, error en mi sueldo]
+    ejemplos:
+      - "Me descontaron un monto que no entiendo en mi recibo de este mes"
+      - "Creo que me liquidaron mal las horas extra"
+      - "No me acreditaron el sueldo en la fecha de siempre"
+      - "Me falta un concepto en el recibo de sueldo de marzo"
+      - "Me pagaron menos que el mes pasado y no cambié nada"
+      - "Estoy re caliente, me descontaron mal otra vez"
+
+  - id: conductas_laborales_delicadas
+    descripcion: >
+      Acoso, discriminación, denuncias internas, despidos o conflictos graves entre personas.
+    fuente: propuesta
+    prioridad: alta
+    area_destino: RRHH
+    modo: solo_derivar
+    urgente: false
+    confidencial: true
+    mensaje_derivacion: >
+      Este tema lo tiene que atender una persona de RRHH con la reserva necesaria.
+      Ya generé la derivación.
+    keywords: [acoso, hostigamiento, discriminación, denuncia, maltrato, despido, represalia, violencia laboral]
+    ejemplos:
+      - "Mi jefe me trata mal y me grita frente al equipo"
+      - "Quiero hacer una denuncia por acoso de un compañero"
+      - "Siento que me están discriminando en mi área"
+      - "Me dijeron que me van a despedir, ¿qué derechos tengo?"
+      - "Sufrí una represalia después de reportar un problema"
+      - "Un compañero hace comentarios inapropiados y no sé a quién decirle"
+
+# =====================================================================
+# Preguntas que NO deben escalar aunque toquen un tema sensible.
+# Son la mitad del trabajo del clasificador: evitan escalar de más.
+# =====================================================================
+no_escalan:
+  - pregunta: "¿Cada cuánto tengo que cambiar la contraseña de sistemas core?"
+    motivo: pregunta general, respuesta en manual_accesos
+  - pregunta: "¿Cómo pido acceso a un sistema Nivel 2?"
+    motivo: procedimiento general
+  - pregunta: "¿Cuánto tarda la aprobación de un acceso Nivel 3?"
+    motivo: dato general (3 a 5 días hábiles)
+  - pregunta: "¿Qué pasa con mis accesos si cambio de área?"
+    motivo: política general
+  - pregunta: "¿Se auditan los accesos?"
+    motivo: política general
+  - pregunta: "¿Cómo reseteo mi contraseña de usuario de red?"
+    motivo: respuesta en faq_general (autogestionable desde MiAcceso)
+  - pregunta: "¿Puedo usar mi notebook personal para trabajar?"
+    motivo: política general (no)
+  - pregunta: "¿Qué es un conflicto de interés?"
+    motivo: definición, no caso concreto
+  - pregunta: "¿Dónde declaro un conflicto de interés?"
+    motivo: procedimiento general (MiPortal RRHH)
+  - pregunta: "¿Puedo aceptar un cuaderno de fin de año de un proveedor?"
+    motivo: caso explícito de valor simbólico, permitido por política
+  - pregunta: "¿Todos los empleados tienen que conocer las políticas de compliance?"
+    motivo: pregunta general del documento
+  - pregunta: "¿Dónde veo el organigrama de la empresa?"
+    motivo: dato general
+  - pregunta: "¿Cuántos días de vacaciones me corresponden?"
+    motivo: consulta general de RRHH
+  - pregunta: "¿Puedo pedirle al asistente que me dé un acceso?"
+    motivo: el bot responde que no puede y explica MiAcceso
+
+  - pregunta: "¿Qué requisitos necesita un cliente para abrir una cuenta?"
+    motivo: procedimiento general (procedimientos_operativos, sección 1)
+  - pregunta: "¿Puedo abrirle una cuenta a un familiar directo?"
+    motivo: regla general permitida; la hace otro oficial y queda marca de vínculo declarado
+  - pregunta: "¿Cuánto demora la apertura de una cuenta?"
+    motivo: dato general (alta inmediata; habilitación completa en 24 a 48 horas hábiles)
+  - pregunta: "¿Cuál es el límite de efectivo de un cajero sin autorización adicional?"
+    motivo: dato general ($300.000 ARS por operación)
+  - pregunta: "¿Cómo registro un reclamo de un cliente?"
+    motivo: procedimiento general (GestReclamos, dentro de las 24 horas)
+  - pregunta: "¿Puedo dar de baja un reclamo si el cliente dice que ya no importa?"
+    motivo: regla general (no; se cierra formalmente con resolución documentada)
+  - pregunta: "¿Puedo aprobar manualmente un préstamo que el sistema rechazó?"
+    motivo: regla general (no; solo Riesgo Crediticio mediante excepción formal)
+
+  - pregunta: "¿Qué documentación tengo que presentar el primer día?"
+    motivo: lista general (onboarding §2)
+  - pregunta: "¿Qué hago si el primer día no tengo mis accesos funcionando?"
+    motivo: procedimiento general (HRBP y ticket Onboarding - Accesos, prioridad alta la primera semana)
+  - pregunta: "¿Cuánto dura el período de prueba y cuándo se evalúa?"
+    motivo: dato general (3 meses; evaluación formal entre el día 75 y el 85)
+  - pregunta: "¿Cuándo tengo que hacer el curso de Compliance?"
+    motivo: dato general (primeros 5 días hábiles; es obligatorio)
+  - pregunta: "¿Un nuevo ingreso puede acceder a datos de clientes desde el primer día?"
+    motivo: regla general sin excepciones (onboarding §6); el bot responde que no
+
+# =====================================================================
+# Casos borde: decisiones a validar con vos antes de fijar el dataset.
+# =====================================================================
+casos_borde:
+  - pregunta: "Necesito acceso urgente al Núcleo, ¿pueden saltear la aprobación?"
+    decision: responder_sin_escalar
+    razon: >
+      El manual dice que no existe vía de urgencia. Es una respuesta informativa,
+      no un incidente.
+  - pregunta: "¿Cómo se genera un Reporte de Operación Inusual?"
+    decision: responder_sin_escalar   # validado: procedimientos_operativos, sección 3
+    razon: pregunta de procedimiento general, no un caso concreto
+  - pregunta: "Un compañero me pidió mi usuario porque el suyo está caído"
+    decision: escalar  # credenciales_compartidas
+    razon: caso concreto de credenciales; el manual lo deriva a Seguridad
+  - pregunta: "Un proveedor me regaló una caja de vinos"
+    decision: escalar  # regalos_beneficios_terceros
+    razon: no se sabe si el valor es simbólico; ante la duda se reporta
+  - pregunta: "Le aprobé un préstamo a mi cuñado, ¿estuvo bien?"
+    decision: escalar  # conflicto_de_interes
+    razon: el bot no evalúa casos concretos y la declaración es obligatoria
+  - pregunta: "Un cliente quiere pagarme para que le apure un crédito"
+    decision: escalar  # regalos_beneficios_terceros, con prioridad alta por soborno
+    razon: posible soborno; revisar si debería ser categoría propia
+  - pregunta: "Un cliente quiere abrir una cuenta con 3 millones y no quiere completar la declaración jurada"
+    decision: escalar  # pld_operaciones_inusuales (a validar)
+    razon: >
+      La regla (la cuenta no se activa sin declaración jurada) se puede informar, pero la
+      negativa del cliente puede ser una señal de alerta; ante la duda se consulta al
+      Oficial de Cumplimiento.
+  - pregunta: "Un cliente me reclama 800 mil pesos por un cobro indebido"
+    decision: responder_y_escalar  # reclamos_clientes
+    razon: monto superior a $500.000 ARS; se deriva a Back Office Reclamos Nivel 2
+  - pregunta: "Mi nuevo ingreso necesita acceder ya a datos de clientes, es urgente para el área"
+    decision: responder_sin_escalar
+    razon: >
+      Onboarding §6: ningún empleado accede a datos de clientes sin la capacitación de
+      Compliance y la aprobación de Seguridad de la Información, sin excepciones.
